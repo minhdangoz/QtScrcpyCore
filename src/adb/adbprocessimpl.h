@@ -12,6 +12,7 @@ public:
     virtual ~AdbProcessImpl();
 
     void execute(const QString &serial, const QStringList &args);
+    void setLogOutput(bool enabled);
     void forward(const QString &serial, quint16 localPort, const QString &deviceSocketName);
     void forwardRemove(const QString &serial, quint16 localPort);
     void reverse(const QString &serial, const QString &deviceSocketName, quint16 localPort);
@@ -36,7 +37,8 @@ private:
     void initSignals();
 
 private:
-    QString m_standardOutput = "";
-    QString m_errorOutput = "";
+    QByteArray m_standardOutput;
+    QByteArray m_errorOutput;
     static QString s_adbPath;
+    bool m_logOutput = true;
 };

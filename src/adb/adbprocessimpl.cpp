@@ -81,15 +81,18 @@ void AdbProcessImpl::initSignals()
     });
 
     connect(this, &QProcess::readyReadStandardError, this, [this]() {
-        QString tmp = QString::fromUtf8(readAllStandardError()).trimmed();
+        const QByteArray tmp = readAllStandardError();
         m_errorOutput += tmp;
-        qWarning() << QString("AdbProcessImpl::error:%1").arg(tmp).toStdString().data();
+        qWarning() << QString("AdbProcessImpl::error:%1").arg(QString::fromUtf8(tmp).trimmed()).toStdString().data();
     });
 
     connect(this, &QProcess::readyReadStandardOutput, this, [this]() {
-        QString tmp = QString::fromUtf8(readAllStandardOutput()).trimmed();
+        // Preserve separators and partial UTF-8 sequences across readyRead chunks.
+        const QByteArray tmp = readAllStandardOutput();
         m_standardOutput += tmp;
-        qInfo() << QString("AdbProcessImpl::out:%1").arg(tmp).toStdString().data();
+        if (m_logOutput) {
+            qInfo() << QString("AdbProcessImpl::out:%1").arg(QString::fromUtf8(tmp).trimmed()).toStdString().data();
+        }
     });
 
     connect(this, &QProcess::started, this, [this]() { emit adbProcessImplResult(qsc::AdbProcess::AER_SUCCESS_START); });
@@ -106,6 +109,11 @@ void AdbProcessImpl::execute(const QString &serial, const QStringList &args)
     adbArgs << args;
     qDebug() << getAdbPath() << adbArgs.join(" ");
     start(getAdbPath(), adbArgs);
+}
+
+void AdbProcessImpl::setLogOutput(bool enabled)
+{
+    m_logOutput = enabled;
 }
 
 bool AdbProcessImpl::isRuning()
@@ -140,7 +148,7 @@ QStringList AdbProcessImpl::getDevicesSerialFromStdOut()
     QRegularExpression lineExp("\r\n|\n");
     QRegularExpression tExp("\t");
 #endif
-    QStringList devicesInfoList = m_standardOutput.split(lineExp);
+    QStringList devicesInfoList = QString::fromUtf8(m_standardOutput).split(lineExp);
     for (QString deviceInfo : devicesInfoList) {
         QStringList deviceInfos = deviceInfo.split(tExp);
         if (2 == deviceInfos.count() && 0 == deviceInfos[1].compare("device")) {
@@ -156,13 +164,13 @@ QString AdbProcessImpl::getDeviceIPFromStdOut()
     QString strIPExp = "inet addr:[\\d.]*";
 #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
     QRegExp ipRegExp(strIPExp, Qt::CaseInsensitive);
-    if (ipRegExp.indexIn(m_standardOutput) != -1) {
+    if (ipRegExp.indexIn(QString::fromUtf8(m_standardOutput)) != -1) {
         ip = ipRegExp.cap(0);
         ip = ip.right(ip.size() - 10);
     }
 #else
     QRegularExpression ipRegExp(strIPExp, QRegularExpression::CaseInsensitiveOption);
-    QRegularExpressionMatch match = ipRegExp.match(m_standardOutput);
+    QRegularExpressionMatch match = ipRegExp.match(QString::fromUtf8(m_standardOutput));
     if (match.hasMatch()) {
         ip = match.captured(0);
         ip = ip.right(ip.size() - 10);
@@ -179,13 +187,13 @@ QString AdbProcessImpl::getDeviceIPByIpFromStdOut()
     QString strIPExp = "wlan0    inet [\\d.]*";
 #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
     QRegExp ipRegExp(strIPExp, Qt::CaseInsensitive);
-    if (ipRegExp.indexIn(m_standardOutput) != -1) {
+    if (ipRegExp.indexIn(QString::fromUtf8(m_standardOutput)) != -1) {
         ip = ipRegExp.cap(0);
         ip = ip.right(ip.size() - 14);
     }
 #else
     QRegularExpression ipRegExp(strIPExp, QRegularExpression::CaseInsensitiveOption);
-    QRegularExpressionMatch match = ipRegExp.match(m_standardOutput);
+    QRegularExpressionMatch match = ipRegExp.match(QString::fromUtf8(m_standardOutput));
     if (match.hasMatch()) {
         ip = match.captured(0);
         ip = ip.right(ip.size() - 14);
@@ -197,12 +205,12 @@ QString AdbProcessImpl::getDeviceIPByIpFromStdOut()
 
 QString AdbProcessImpl::getStdOut()
 {
-    return m_standardOutput;
+    return QString::fromUtf8(m_standardOutput);
 }
 
 QString AdbProcessImpl::getErrorOut()
 {
-    return m_errorOutput;
+    return QString::fromUtf8(m_errorOutput);
 }
 
 void AdbProcessImpl::forward(const QString &serial, quint16 localPort, const QString &deviceSocketName)

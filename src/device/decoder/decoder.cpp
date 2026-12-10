@@ -42,11 +42,16 @@ bool Decoder::open()
     return true;
 }
 
-void Decoder::close()
+void Decoder::interrupt()
 {
     if (m_vb) {
         m_vb->interrupt();
     }
+}
+
+void Decoder::close()
+{
+    interrupt();
 
     if (!m_codecCtx) {
         return;

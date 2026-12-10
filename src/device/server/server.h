@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QSize>
+#include <QElapsedTimer>
 
 #include "adbprocess.h"
 #include "tcpserver.h"
@@ -12,6 +13,7 @@
 class Server : public QObject
 {
     Q_OBJECT
+    friend class StreamDisconnectTest;
 
     enum SERVER_START_STEP
     {
@@ -90,6 +92,10 @@ private:
     void startConnectTimeoutTimer();
     void stopConnectTimeoutTimer();
     void onConnectTimer();
+    void watchHandshakeSocket(QTcpSocket *socket, bool video);
+    void tryCompleteConnection();
+    void clearPendingSockets();
+    void failForwardAttempt();
 
 private:
     qsc::AdbProcess m_workProcess;
@@ -103,6 +109,12 @@ private:
     int m_connectTimeoutTimer = 0;
     quint32 m_connectCount = 0;
     quint32 m_restartCount = 0;
+    QElapsedTimer m_forwardStarted;
+    QElapsedTimer m_attemptStarted;
+    bool m_forwardAttemptFailed = false;
+    bool m_forwardDummyRead = false;
+    bool m_deviceInfoRead = false;
+    bool m_connectionEstablished = false;
     QString m_deviceName = "";
     QSize m_deviceSize = QSize();
     ServerParams m_params;

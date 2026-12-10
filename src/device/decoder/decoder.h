@@ -18,6 +18,7 @@ public:
     virtual ~Decoder();
 
     bool open();
+    void interrupt();
     void close();
     bool push(const AVPacket *packet);
     void peekFrame(std::function<void(int width, int height, uint8_t* dataRGB32)> onFrame);

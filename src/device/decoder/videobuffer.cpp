@@ -1,5 +1,6 @@
 #include "videobuffer.h"
 #include "avframeconvert.h"
+#include <QMutexLocker>
 extern "C"
 {
 #include "libavformat/avformat.h"
@@ -28,6 +29,7 @@ bool VideoBuffer::init()
     // there is initially no rendering frame, so consider it has already been
     // consumed
     m_renderingFrameConsumed = true;
+    m_interrupted = false;
 
     m_fpsCounter.start();
     return true;
@@ -113,8 +115,11 @@ void VideoBuffer::peekRenderedFrame(std::function<void(int width, int height, ui
         return;
     }
 
-    lock();
+    QMutexLocker locker(&m_mutex);
     auto frame = m_renderingframe;
+    if (!frame || frame->width <= 0 || frame->height <= 0) {
+        return;
+    }
     int width = frame->width;
     int height = frame->height;
     int linesize = frame->linesize[0];
@@ -149,7 +154,7 @@ void VideoBuffer::peekRenderedFrame(std::function<void(int width, int height, ui
     }
     convert.deInit();
     av_free(rgbFrame);
-    unLock();
+    locker.unlock();
 
     onFrame(width, height, rgbBuffer);
     delete [] rgbBuffer;

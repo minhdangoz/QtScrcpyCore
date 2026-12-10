@@ -199,11 +199,14 @@ void Device::initSignals()
 
                 // recv device msg
                 connect(m_server->getControlSocket(), &QTcpSocket::readyRead, this, [this](){
-                    if (!m_controller) {
+                    if (!m_controller || !m_server) {
                         return;
                     }
 
                     auto controlSocket = m_server->getControlSocket();
+                    if (!controlSocket) {
+                        return;
+                    }
                     while (controlSocket->bytesAvailable()) {
                         QByteArray byteArray = controlSocket->peek(controlSocket->bytesAvailable());
                         DeviceMsg deviceMsg;
@@ -268,6 +271,9 @@ bool Device::connectDevice()
 
     // fix: macos cant recv finished signel, timer is ok
     QTimer::singleShot(0, this, [this]() {
+        if (!m_server) {
+            return;
+        }
         m_startTimeCount.start();
         // max size support 480p 720p 1080p 设备原生分辨率
         // support wireless connect, example:
@@ -305,14 +311,20 @@ void Device::disconnectDevice()
     if (!m_server) {
         return;
     }
-    m_server->stop();
+    Server *server = m_server;
     m_server = Q_NULLPTR;
+    server->stop();
+
+    // Wake a decoder waiting for the GUI to consume a frame BEFORE joining the stream.
+    if (m_decoder) {
+        m_decoder->interrupt();
+    }
 
     if (m_stream) {
         m_stream->stopDecode();
     }
 
-    // server must stop before decoder, because decoder block main thread
+    // Free the codec only after the stream has left Decoder::push().
     if (m_decoder) {
         m_decoder->close();
     }

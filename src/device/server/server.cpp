@@ -24,33 +24,17 @@ Server::Server(QObject *parent) : QObject(parent)
     connect(&m_serverProcess, &qsc::AdbProcess::adbProcessResult, this, &Server::onWorkProcessResult);
 
     connect(&m_serverSocket, &QTcpServer::newConnection, this, [this]() {
-        QTcpSocket *tmp = m_serverSocket.nextPendingConnection();
-        if (dynamic_cast<VideoSocket *>(tmp)) {
-            m_videoSocket = dynamic_cast<VideoSocket *>(tmp);
-            if (!m_videoSocket->isValid() || !readInfo(m_videoSocket, m_deviceName, m_deviceSize)) {
-                stop();
-                emit serverStarted(false);
-            }
-        } else {
-            m_controlSocket = tmp;
-            if (m_controlSocket && m_controlSocket->isValid()) {
-                // we don't need the server socket anymore
-                // just m_videoSocket is ok
-                m_serverSocket.close();
-                // we don't need the adb tunnel anymore
-                disableTunnelReverse();
-                m_tunnelEnabled = false;
-                emit serverStarted(true, m_deviceName, m_deviceSize);
-            } else {
-                stop();
-                emit serverStarted(false);
-            }
-            stopAcceptTimeoutTimer();
-        }
+        QTcpSocket *socket = m_serverSocket.nextPendingConnection();
+        if (!socket) return;
+        const bool video = qobject_cast<VideoSocket *>(socket) != nullptr;
+        if (video) m_videoSocket = qobject_cast<VideoSocket *>(socket);
+        else m_controlSocket = socket;
+        watchHandshakeSocket(socket, video);
+        tryCompleteConnection();
     });
 }
 
-Server::~Server() {}
+Server::~Server() { stop(); }
 
 bool Server::pushServer()
 {
@@ -76,11 +60,10 @@ bool Server::disableTunnelReverse()
     if (!adb) {
         return false;
     }
-    connect(adb, &qsc::AdbProcess::adbProcessResult, this, [this](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
-        if (qsc::AdbProcess::AER_SUCCESS_START != processResult) {
-            sender()->deleteLater();
-        }
+    connect(adb, &qsc::AdbProcess::adbProcessResult, adb, [adb](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
+        if (qsc::AdbProcess::AER_SUCCESS_START != processResult) adb->deleteLater();
     });
+    QTimer::singleShot(5000, adb, [adb]() { adb->kill(); adb->deleteLater(); });
     adb->reverseRemove(m_params.serial, QString(SOCKET_NAME_PREFIX "_%1").arg(m_params.scid, 8, 16, QChar('0')));
     return true;
 }
@@ -99,11 +82,10 @@ bool Server::disableTunnelForward()
     if (!adb) {
         return false;
     }
-    connect(adb, &qsc::AdbProcess::adbProcessResult, this, [this](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
-        if (qsc::AdbProcess::AER_SUCCESS_START != processResult) {
-            sender()->deleteLater();
-        }
+    connect(adb, &qsc::AdbProcess::adbProcessResult, adb, [adb](qsc::AdbProcess::ADB_EXEC_RESULT processResult) {
+        if (qsc::AdbProcess::AER_SUCCESS_START != processResult) adb->deleteLater();
     });
+    QTimer::singleShot(5000, adb, [adb]() { adb->kill(); adb->deleteLater(); });
     adb->forwardRemove(m_params.serial, m_params.localPort);
     return true;
 }
@@ -224,6 +206,11 @@ bool Server::execute()
 
 bool Server::start(Server::ServerParams params)
 {
+    m_tunnelForward = false;
+    m_deviceInfoRead = false;
+    m_forwardDummyRead = false;
+    m_connectionEstablished = false;
+    m_serverSocket.resetConnectionOrder();
     m_params = params;
     m_serverStartStep = SSS_PUSH;
     return startServerByStep();
@@ -241,6 +228,7 @@ bool Server::connectTo()
         return true;
     }
 
+    m_forwardStarted.start();
     startConnectTimeoutTimer();
     return true;
 }
@@ -258,7 +246,7 @@ Server::ServerParams Server::getParams()
 void Server::timerEvent(QTimerEvent *event)
 {
     if (event && m_acceptTimeoutTimer == event->timerId()) {
-        stopAcceptTimeoutTimer();
+        stop();
         emit serverStarted(false);
     } else if (event && m_connectTimeoutTimer == event->timerId()) {
         onConnectTimer();
@@ -268,6 +256,7 @@ void Server::timerEvent(QTimerEvent *event)
 VideoSocket* Server::removeVideoSocket()
 {
     VideoSocket* socket = m_videoSocket;
+    if (socket) disconnect(socket, nullptr, this, nullptr);
     m_videoSocket = Q_NULLPTR;
     return socket;
 }
@@ -277,27 +266,36 @@ QTcpSocket *Server::getControlSocket()
     return m_controlSocket;
 }
 
+void Server::clearPendingSockets()
+{
+    if (m_videoSocket) {
+        disconnect(m_videoSocket, nullptr, this, nullptr);
+        m_videoSocket->abort();
+        m_videoSocket->deleteLater();
+        m_videoSocket = nullptr;
+    }
+    if (m_controlSocket) {
+        disconnect(m_controlSocket, nullptr, this, nullptr);
+        m_controlSocket->abort();
+        m_controlSocket->deleteLater();
+        m_controlSocket = nullptr;
+    }
+}
+
 void Server::stop()
 {
-    if (m_tunnelForward) {
-        stopConnectTimeoutTimer();
-    } else {
-        stopAcceptTimeoutTimer();
-    }
-
-    if (m_controlSocket) {
-        m_controlSocket->close();
-        m_controlSocket->deleteLater();
-    }
-    // ignore failure
+    m_serverStartStep = SSS_NULL;
+    m_connectionEstablished = false;
+    stopConnectTimeoutTimer();
+    stopAcceptTimeoutTimer();
+    clearPendingSockets();
+    m_deviceInfoRead = false;
+    m_forwardDummyRead = false;
+    m_workProcess.kill();
     m_serverProcess.kill();
     if (m_tunnelEnabled) {
-        if (m_tunnelForward) {
-            disableTunnelForward();
-        } else {
-            disableTunnelReverse();
-        }
-        m_tunnelForward = false;
+        if (m_tunnelForward) disableTunnelForward();
+        else disableTunnelReverse();
         m_tunnelEnabled = false;
     }
     m_serverSocket.close();
@@ -335,18 +333,9 @@ bool Server::startServerByStep()
 
 bool Server::readInfo(VideoSocket *videoSocket, QString &deviceName, QSize &size)
 {
-    QElapsedTimer timer;
-    timer.start();
     unsigned char buf[DEVICE_NAME_FIELD_LENGTH + 12];
-    while (videoSocket->bytesAvailable() <= (DEVICE_NAME_FIELD_LENGTH + 12)) {
-        videoSocket->waitForReadyRead(300);
-        if (timer.elapsed() > 3000) {
-            qInfo("readInfo timeout");
-            return false;
-        }
-    }
-    qDebug() << "readInfo wait time:" << timer.elapsed();
-
+    // The GUI must never wait for a peer which has disappeared or stalled.
+    if (!videoSocket || videoSocket->bytesAvailable() < static_cast<qint64>(sizeof(buf))) return false;
     qint64 len = videoSocket->read((char *)buf, sizeof(buf));
     if (len < DEVICE_NAME_FIELD_LENGTH + 12) {
         qInfo("Could not retrieve device information");
@@ -359,13 +348,13 @@ bool Server::readInfo(VideoSocket *videoSocket, QString &deviceName, QSize &size
     size.setWidth(bufferRead32be(&buf[DEVICE_NAME_FIELD_LENGTH + 4]));
     size.setHeight(bufferRead32be(&buf[DEVICE_NAME_FIELD_LENGTH + 8]));
 
-    return true;
+    return size.width() > 0 && size.height() > 0 && size.width() <= 16384 && size.height() <= 16384;
 }
 
 void Server::startAcceptTimeoutTimer()
 {
     stopAcceptTimeoutTimer();
-    m_acceptTimeoutTimer = startTimer(1000);
+    m_acceptTimeoutTimer = startTimer(3000);
 }
 
 void Server::stopAcceptTimeoutTimer()
@@ -391,86 +380,106 @@ void Server::stopConnectTimeoutTimer()
     m_connectCount = 0;
 }
 
-void Server::onConnectTimer()
+void Server::watchHandshakeSocket(QTcpSocket *socket, bool video)
 {
-    // device server need time to start
-    // 这里连接太早时间不够导致安卓监听socket还没有建立，readInfo会失败，所以采取定时重试策略
-    // 每隔100ms尝试一次，最多尝试MAX_CONNECT_COUNT次
-    QString deviceName;
-    QSize deviceSize;
-    bool success = false;
-
-    VideoSocket *videoSocket = new VideoSocket();
-    QTcpSocket *controlSocket = new QTcpSocket();
-
-    videoSocket->connectToHost(QHostAddress::LocalHost, m_params.localPort);
-    if (!videoSocket->waitForConnected(1000)) {
-        // 连接到adb很快的，这里失败不重试
-        m_connectCount = MAX_CONNECT_COUNT;
-        qWarning("video socket connect to server failed");
-        goto result;
-    }
-
-    controlSocket->connectToHost(QHostAddress::LocalHost, m_params.localPort);
-    if (!controlSocket->waitForConnected(1000)) {
-        // 连接到adb很快的，这里失败不重试
-        m_connectCount = MAX_CONNECT_COUNT;
-        qWarning("control socket connect to server failed");
-        goto result;
-    }
-
-    if (QTcpSocket::ConnectedState == videoSocket->state()) {
-        // connect will success even if devices offline, recv data is real connect success
-        // because connect is to pc adb server
-        videoSocket->waitForReadyRead(1000);
-        // devices will send 1 byte first on tunnel forward mode
-        QByteArray data = videoSocket->read(1);
-        if (!data.isEmpty() && readInfo(videoSocket, deviceName, deviceSize)) {
-            success = true;
-            goto result;
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket, video]() {
+        if ((video && m_videoSocket == socket) || (!video && m_controlSocket == socket)) tryCompleteConnection();
+    });
+    connect(socket, &QTcpSocket::disconnected, this, [this, socket, video]() {
+        if ((video && m_videoSocket != socket) || (!video && m_controlSocket != socket)) return;
+        if (m_serverStartStep != SSS_RUNNING) return;
+        if (m_connectionEstablished) {
+            m_connectionEstablished = false;
+            emit serverStoped();
+        } else if (m_tunnelForward) {
+            m_forwardAttemptFailed = true;
         } else {
-            qWarning("video socket connect to server read device info failed, try again");
-            goto result;
-        }
-    } else {
-        qWarning("connect to server failed");
-        m_connectCount = MAX_CONNECT_COUNT;
-        goto result;
-    }
-
-result:
-    if (success) {
-        stopConnectTimeoutTimer();
-        m_videoSocket = videoSocket;
-        // devices will send 1 byte first on tunnel forward mode
-        controlSocket->read(1);
-        m_controlSocket = controlSocket;
-        // we don't need the adb tunnel anymore
-        disableTunnelForward();
-        m_tunnelEnabled = false;
-        m_restartCount = 0;
-        emit serverStarted(success, deviceName, deviceSize);
-        return;
-    }
-
-    if (videoSocket) {
-        videoSocket->deleteLater();
-    }
-    if (controlSocket) {
-        controlSocket->deleteLater();
-    }
-
-    if (MAX_CONNECT_COUNT <= m_connectCount++) {
-        stopConnectTimeoutTimer();
-        stop();
-        if (MAX_RESTART_COUNT > m_restartCount++) {
-            qWarning("restart server auto");
-            start(m_params);
-        } else {
-            m_restartCount = 0;
+            stop();
             emit serverStarted(false);
         }
+    });
+    const auto onError = [this](QAbstractSocket::SocketError) {
+        if (m_tunnelForward && !m_connectionEstablished) m_forwardAttemptFailed = true;
+    };
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    connect(socket, &QTcpSocket::errorOccurred, this, onError);
+#else
+    connect(socket, QOverload<QAbstractSocket::SocketError>::of(&QTcpSocket::error), this, onError);
+#endif
+}
+
+void Server::tryCompleteConnection()
+{
+    if (m_connectionEstablished || m_serverStartStep != SSS_RUNNING || !m_videoSocket) return;
+    if (m_tunnelForward && !m_forwardDummyRead) {
+        if (m_videoSocket->bytesAvailable() < 1) return;
+        m_videoSocket->read(1);
+        m_forwardDummyRead = true;
     }
+    if (!m_deviceInfoRead) {
+        if (m_videoSocket->bytesAvailable() < DEVICE_NAME_FIELD_LENGTH + 12) return;
+        if (!readInfo(m_videoSocket, m_deviceName, m_deviceSize)) {
+            if (m_tunnelForward) m_forwardAttemptFailed = true;
+            else { stop(); emit serverStarted(false); }
+            return;
+        }
+        m_deviceInfoRead = true;
+    }
+    if (!m_controlSocket || m_controlSocket->state() != QAbstractSocket::ConnectedState) return;
+    stopAcceptTimeoutTimer();
+    stopConnectTimeoutTimer();
+    m_serverSocket.close();
+    if (m_tunnelEnabled) {
+        if (m_tunnelForward) disableTunnelForward();
+        else disableTunnelReverse();
+        m_tunnelEnabled = false;
+    }
+    if (m_tunnelForward) m_controlSocket->read(1);
+    m_connectionEstablished = true;
+    m_restartCount = 0;
+    emit serverStarted(true, m_deviceName, m_deviceSize);
+}
+
+void Server::failForwardAttempt()
+{
+    stopConnectTimeoutTimer();
+    stop();
+    if (MAX_RESTART_COUNT > m_restartCount++) {
+        qWarning("restart server auto");
+        start(m_params);
+    } else {
+        m_restartCount = 0;
+        emit serverStarted(false);
+    }
+}
+
+void Server::onConnectTimer()
+{
+    if (m_connectionEstablished || m_serverStartStep != SSS_RUNNING) return;
+    if (m_forwardStarted.elapsed() >= 10000 || m_connectCount >= MAX_CONNECT_COUNT) {
+        failForwardAttempt();
+        return;
+    }
+    if (m_videoSocket) {
+        if (!m_forwardAttemptFailed && m_attemptStarted.elapsed() < 1500) return;
+        clearPendingSockets();
+    }
+    m_deviceInfoRead = false;
+    m_forwardDummyRead = false;
+    m_forwardAttemptFailed = false;
+    m_attemptStarted.start();
+    ++m_connectCount;
+    m_videoSocket = new VideoSocket;
+    m_controlSocket = new QTcpSocket;
+    auto *video = m_videoSocket.data();
+    auto *control = m_controlSocket.data();
+    watchHandshakeSocket(video, true);
+    watchHandshakeSocket(control, false);
+    connect(video, &QTcpSocket::connected, this, [this, video, control]() {
+        if (m_videoSocket == video && m_controlSocket == control) control->connectToHost(QHostAddress::LocalHost, m_params.localPort);
+    });
+    connect(control, &QTcpSocket::connected, this, &Server::tryCompleteConnection);
+    video->connectToHost(QHostAddress::LocalHost, m_params.localPort);
 }
 
 void Server::onWorkProcessResult(qsc::AdbProcess::ADB_EXEC_RESULT processResult)

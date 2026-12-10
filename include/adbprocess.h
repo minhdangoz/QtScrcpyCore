@@ -26,6 +26,8 @@ public:
     static void setAdbPath(const QString& adbPath);
 
     void execute(const QString &serial, const QStringList &args);
+    // Controls stdout logging; output remains available through getStdOut().
+    void setLogOutput(bool enabled);
     void forward(const QString &serial, quint16 localPort, const QString &deviceSocketName);
     void forwardRemove(const QString &serial, quint16 localPort);
     void reverse(const QString &serial, const QString &deviceSocketName, quint16 localPort);
