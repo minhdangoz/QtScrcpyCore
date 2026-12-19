@@ -81,6 +81,8 @@ public:
     virtual ~IDevice(){}
 
 signals:
+    // state: 0 running, 1 success, 2 error, 3 information.
+    void operationUpdated(const QString &id, const QString &message, int state);
     void deviceConnected(bool success, const QString& serial, const QString& deviceName, const QSize& size);
     void deviceDisconnected(QString serial);
 
@@ -116,6 +118,7 @@ public:
     virtual void clipboardPaste() = 0;
     virtual void pushFileRequest(const QString &file, const QString &devicePath = "") = 0;
     virtual void installApkRequest(const QString &apkFile) = 0;
+    virtual void dropFileRequest(const QString &file, const QString &devicePath) { pushFileRequest(file, devicePath); }
 
     virtual void screenshot() = 0;
     virtual void showTouch(bool show) = 0;

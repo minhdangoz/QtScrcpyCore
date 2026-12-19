@@ -102,13 +102,19 @@ void Device::updateScript(QString script)
 void Device::screenshot()
 {
     if (!m_decoder) {
+        emit operationUpdated(QString(), tr("%1: Screenshot unavailable without video.").arg(m_params.serial), 2);
         return;
     }
 
-    // screenshot
-    m_decoder->peekFrame([this](int width, int height, uint8_t* dataRGB32) {
-       saveFrame(width, height, dataRGB32);
+    // peekFrame invokes its callback synchronously only when a frame is available.
+    bool captured = false;
+    m_decoder->peekFrame([this, &captured](int width, int height, uint8_t* dataRGB32) {
+        captured = true;
+        saveFrame(width, height, dataRGB32);
     });
+    if (!captured) {
+        emit operationUpdated(QString(), tr("%1: No video frame available for screenshot yet.").arg(m_params.serial), 2);
+    }
 }
 
 void Device::showTouch(bool show)
@@ -138,6 +144,13 @@ bool Device::isReversePort(quint16 port)
 
 void Device::initSignals()
 {
+    if (m_recorder) {
+        connect(m_recorder, &Recorder::recordingFinished, this, [this](const QString &file, bool success) {
+            emit operationUpdated("recording/" + m_params.serial,
+                                  success ? tr("%1: Recording saved to %2").arg(m_params.serial, file)
+                                          : tr("%1: Recording failed or empty: %2").arg(m_params.serial, file), success ? 1 : 2);
+        });
+    }
     if (m_controller) {
         connect(m_controller, &Controller::grabCursor, this, [this](bool grab){
             for (const auto& item : m_deviceObservers) {
@@ -146,6 +159,7 @@ void Device::initSignals()
         });
     }
     if (m_fileHandler) {
+        connect(m_fileHandler, &FileHandler::operationUpdated, this, &IDevice::operationUpdated);
         connect(m_fileHandler, &FileHandler::fileHandlerResult, this, [this](FileHandler::FILE_HANDLER_RESULT processResult, bool isApk) {
             QString tipsType = "";
             if (isApk) {
@@ -178,12 +192,13 @@ void Device::initSignals()
                 // init recorder
                 if (m_recorder) {
                     m_recorder->setFrameSize(size);
-                    if (!m_recorder->open()) {
-                        qCritical("Could not open recorder");
-                    }
-
-                    if (!m_recorder->startRecorder()) {
+                    if (!m_recorder->open() || !m_recorder->startRecorder()) {
+                        emit operationUpdated("recording/" + m_params.serial,
+                                              tr("%1: Could not start recording to %2").arg(m_params.serial, m_recorder->fileName()), 2);
                         qCritical("Could not start recorder");
+                    } else {
+                        emit operationUpdated("recording/" + m_params.serial,
+                                              tr("%1: Recording to %2").arg(m_params.serial, m_recorder->fileName()), 0);
                     }
                 }
 
@@ -559,6 +574,20 @@ void Device::pushFileRequest(const QString &file, const QString &devicePath)
     }
 }
 
+void Device::dropFileRequest(const QString &file, const QString &devicePath)
+{
+    if (!m_fileHandler) {
+        return;
+    }
+    m_fileHandler->classifyDroppedFile(file, [this, file, devicePath](bool install) {
+        if (install) {
+            installApkRequest(file);
+        } else {
+            pushFileRequest(file, devicePath);
+        }
+    });
+}
+
 void Device::installApkRequest(const QString &apkFile)
 {
     if (!m_fileHandler) {
@@ -618,6 +647,7 @@ bool Device::isCurrentCustomKeymap()
 bool Device::saveFrame(int width, int height, uint8_t* dataRGB32)
 {
     if (!dataRGB32) {
+        emit operationUpdated(QString(), tr("%1: No video frame available for screenshot.").arg(m_params.serial), 2);
         return false;
     }
 
@@ -627,6 +657,7 @@ bool Device::saveFrame(int width, int height, uint8_t* dataRGB32)
     QString absFilePath;
     QString fileDir(m_params.recordPath);
     if (fileDir.isEmpty()) {
+        emit operationUpdated(QString(), tr("%1: Choose a recording folder before taking a screenshot.").arg(m_params.serial), 2);
         qWarning() << "please select record save path!!!";
         return false;
     }
@@ -640,8 +671,10 @@ bool Device::saveFrame(int width, int height, uint8_t* dataRGB32)
     absFilePath = dir.absoluteFilePath(fileName);
     int ret = rgbImage.save(absFilePath, "PNG", 100);
     if (!ret) {
+        emit operationUpdated(QString(), tr("%1: Could not save screenshot to %2").arg(m_params.serial, absFilePath), 2);
         return false;
     }
+    emit operationUpdated(QString(), tr("%1: Screenshot saved to %2").arg(m_params.serial, absFilePath), 1);
 
     qInfo() << "screenshot save to " << absFilePath;
     return true;

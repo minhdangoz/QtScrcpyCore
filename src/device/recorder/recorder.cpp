@@ -131,9 +131,10 @@ void Recorder::close()
             // the recorded file is empty
             m_failed = true;
         }
-        avio_close(m_formatCtx->pb);
+        if (avio_close(m_formatCtx->pb) < 0) m_failed = true;
         avformat_free_context(m_formatCtx);
         m_formatCtx = Q_NULLPTR;
+        emit recordingFinished(m_fileName, !m_failed);
     }
 }
 

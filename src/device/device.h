@@ -63,6 +63,7 @@ public:
     void clipboardPaste() override;
     void pushFileRequest(const QString &file, const QString &devicePath = "") override;
     void installApkRequest(const QString &apkFile) override;
+    void dropFileRequest(const QString &file, const QString &devicePath) override;
 
     void screenshot() override;
     void showTouch(bool show) override;

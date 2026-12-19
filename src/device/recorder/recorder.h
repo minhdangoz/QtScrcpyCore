@@ -34,6 +34,10 @@ public:
     bool startRecorder();
     void stopRecorder();
     bool push(const AVPacket *packet);
+    const QString &fileName() const { return m_fileName; }
+
+signals:
+    void recordingFinished(const QString &file, bool success);
 
 private:
     const AVOutputFormat *findMuxer(const char *name);
