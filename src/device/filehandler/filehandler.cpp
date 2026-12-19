@@ -35,7 +35,7 @@ void probeApkPackages(QObject *parent, const QStringList &files, int index, cons
     timer->setSingleShot(true);
     QObject::connect(timer, &QTimer::timeout, probe, &QProcess::kill);
     auto manifest = QSharedPointer<QByteArray>::create();
-    constexpr int maxManifestSize = 4 * 1024 * 1024;
+    static constexpr int maxManifestSize = 4 * 1024 * 1024;
     QObject::connect(probe, &QProcess::readyReadStandardOutput, probe, [probe, manifest]() {
         if (manifest->size() > maxManifestSize) {
             probe->readAllStandardOutput();
