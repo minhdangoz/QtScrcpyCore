@@ -35,7 +35,7 @@ void probeApkPackages(QObject *parent, const QStringList &files, int index, cons
     timer->setSingleShot(true);
     QObject::connect(timer, &QTimer::timeout, probe, &QProcess::kill);
     auto manifest = QSharedPointer<QByteArray>::create();
-    constexpr int maxManifestSize = 4 * 1024 * 1024;
+    static constexpr int maxManifestSize = 4 * 1024 * 1024;
     QObject::connect(probe, &QProcess::readyReadStandardOutput, probe, [probe, manifest]() {
         if (manifest->size() > maxManifestSize) {
             probe->readAllStandardOutput();
@@ -255,7 +255,7 @@ void FileHandler::installApkFiles(const QString &serial, const QStringList &apkF
                 return;
             }
             executeAdb(serial, {"shell", "pm", "install-existing", "--user", QString::number(userId), package},
-                       [this, package, userId, finish](bool installed, const QString &output, const QString &installError) {
+                       [package, userId, finish](bool installed, const QString &output, const QString &installError) {
                 const QString expected = QString("Package %1 installed for user: %2").arg(package).arg(userId);
                 const bool success = installed && output == expected;
                 finish(success, success ? tr("Using version already on device.")
