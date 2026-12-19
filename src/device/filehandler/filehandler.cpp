@@ -255,7 +255,7 @@ void FileHandler::installApkFiles(const QString &serial, const QStringList &apkF
                 return;
             }
             executeAdb(serial, {"shell", "pm", "install-existing", "--user", QString::number(userId), package},
-                       [this, package, userId, finish](bool installed, const QString &output, const QString &installError) {
+                       [package, userId, finish](bool installed, const QString &output, const QString &installError) {
                 const QString expected = QString("Package %1 installed for user: %2").arg(package).arg(userId);
                 const bool success = installed && output == expected;
                 finish(success, success ? tr("Using version already on device.")
